@@ -46,6 +46,8 @@ Thumbs.db
 *.codex
 *.codex*
 *.pid
+*.patch
+hs_err_pid*
 
 # Credentials & Environment
 Screenshot/release.jks

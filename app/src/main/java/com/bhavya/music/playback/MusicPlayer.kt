@@ -961,8 +961,8 @@ class MusicPlayer @Inject constructor(
             .setBufferDurationsMs(
                 /* minBufferMs = */ if (handleAudioFocus) 45_000 else 15_000,
                 /* maxBufferMs = */ if (handleAudioFocus) 120_000 else 30_000,
-                /* bufferForPlaybackMs = */ 1_500,
-                /* bufferForPlaybackAfterRebufferMs = */ 2_500,
+                /* bufferForPlaybackMs = */ 250,
+                /* bufferForPlaybackAfterRebufferMs = */ 1_500,
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .setBackBuffer(15_000, true)
@@ -5115,9 +5115,9 @@ class MusicPlayer @Inject constructor(
             } else {
                 val isDolbyPreferred = misc.dolbyAtmosEnabled || misc.losslessQuality == LosslessMusicApi.QUALITY_DOLBY_ATMOS
                 val losslessTimeoutMs = if (isDolbyPreferred) {
-                    if (!videoId.isNullOrBlank()) 10_000L else 12_000L
+                    if (!videoId.isNullOrBlank()) 1_500L else 1_800L
                 } else {
-                    if (!videoId.isNullOrBlank()) 3_500L else 4_500L
+                    if (!videoId.isNullOrBlank()) 1_200L else 1_500L
                 }
                 val losslessBudgetMs = (losslessTimeoutMs - (SystemClock.elapsedRealtime() - forkStart)).coerceAtLeast(0L)
                 val losslessStream: ResolvedStream? = if (losslessDeferred.isCompleted) {

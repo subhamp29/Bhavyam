@@ -362,6 +362,7 @@ class LosslessMusicApi @Inject constructor(
 
         val creds = getCredentials()
         if (creds == null || creds.baseUrl.isBlank() || !creds.isAddon) {
+            Log.w(TAG, "resolveStream: no HTTP addon is enabled, so there is no lossless source; using YouTube")
             return@withContext null
         }
         Log.i(TAG, "resolveStream starting for '$title' by '$artist' via addon (preferredQuality=$preferredQuality, isDownload=$isDownload)")
@@ -427,7 +428,22 @@ class LosslessMusicApi @Inject constructor(
         var candidates: List<TidalCandidateItem> = emptyList()
         for (query in queries) {
             currentCoroutineContext().ensureActive()
-            val searchResult = addonClient.search(query, qualityParam, isAtmosPreferred)
+            var searchResult = addonClient.search(query, qualityParam, isAtmosPreferred)
+            // A cold or slow addon often answers the second time: retry one timeout
+            // before giving the whole song to YouTube.
+            if (searchResult.exceptionOrNull() is java.net.SocketTimeoutException) {
+                searchResult = addonClient.search(query, qualityParam, isAtmosPreferred)
+            }
+            val searchError = searchResult.exceptionOrNull()
+            if (searchError != null) {
+                // Auth rejection applies to every query, so stop and say why.
+                if (searchError.message?.contains("HTTP 401") == true ||
+                    searchError.message?.contains("HTTP 403") == true
+                ) {
+                    Log.w(TAG, "resolveFromAddon: addon rejected the request (${searchError.message}). Check the addon token and request signing (ADDON_CLIENT_SECRET / signing certificate)")
+                    return null
+                }
+            }
             val tracks = searchResult.getOrNull() ?: continue
             if (tracks.isEmpty()) continue
 

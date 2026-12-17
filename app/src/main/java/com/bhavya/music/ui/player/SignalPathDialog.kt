@@ -126,7 +126,10 @@ fun SignalPathDialog(
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
-                                stringResource(check.detailRes, *check.detailArgs.toTypedArray()),
+                                stringResource(check.detailRes, *check.detailArgs.toTypedArray())
+                                    .replace("â€”", "—")
+                                    .replace("â€“", "–")
+                                    .replace("â€¢", "•"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -202,6 +205,9 @@ private fun verdictText(report: SignalPathReport): String {
     return stringResource(failing.labelRes) +
         ": " +
         stringResource(failing.detailRes, *failing.detailArgs.toTypedArray())
+            .replace("â€”", "—")
+            .replace("â€“", "–")
+            .replace("â€¢", "•")
 }
 
 @Composable

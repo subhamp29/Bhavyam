@@ -1,6 +1,42 @@
 <?xml version="1.0" encoding="utf-8"?>
-<shape xmlns:android="http://schemas.android.com/apk/res/android"
-    android:shape="rectangle">
-    <corners android:radius="26dp" />
-    <solid android:color="@color/widget_surface" />
-</shape>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Deep smoked obsidian glass base -->
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="34dp" />
+            <solid android:color="#58121824" />
+        </shape>
+    </item>
+    <!-- Flowing liquid glass refraction sheen (prismatic diagonal) -->
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="34dp" />
+            <gradient
+                android:angle="135"
+                android:startColor="#55FFFFFF"
+                android:centerColor="#1CA8D8FF"
+                android:endColor="#3CD0E8FF" />
+        </shape>
+    </item>
+    <!-- Secondary counter-flow refraction highlight -->
+    <item android:top="1dp" android:left="1dp" android:right="1dp" android:bottom="8dp">
+        <shape android:shape="rectangle">
+            <corners android:radius="33dp" />
+            <gradient
+                android:angle="270"
+                android:startColor="#38FFFFFF"
+                android:centerColor="#08FFFFFF"
+                android:endColor="#00FFFFFF" />
+        </shape>
+    </item>
+    <!-- Crisp outer specular crystal rim -->
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="34dp" />
+            <solid android:color="@android:color/transparent" />
+            <stroke
+                android:width="1.5dp"
+                android:color="#A8FFFFFF" />
+        </shape>
+    </item>
+</layer-list>

@@ -108,6 +108,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -1850,6 +1851,7 @@ private fun FullPlayer(
         }
     }
     var showTrackMenu by remember(track.videoId, track.title) { mutableStateOf(false) }
+    var showAmbientMode by remember { mutableStateOf(false) }
     var artworkDragX by remember(track.videoId, track.title) { mutableFloatStateOf(0f) }
     var dismissDragY by remember(track.videoId, track.title) { mutableFloatStateOf(0f) }
     var isDismissDragging by remember { mutableStateOf(false) }
@@ -2324,23 +2326,45 @@ private fun FullPlayer(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    IconButton(
-                        onClick = { showTrackMenu = true },
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .liquidGlassChrome(CircleShape, LocalLiquidGlass.current, LiquidGlassPreset.FloatingControls)
-                            .background(
-                                liquidGlassContainerColor(Color.White.copy(alpha = 0.14f)),
-                            ),
+                    Row(
+                        modifier = Modifier.align(Alignment.CenterEnd),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            Icons.Filled.MoreVert,
-                            "Song options",
-                            modifier = Modifier.size(22.dp),
-                            tint = Color.White.copy(alpha = 0.94f),
-                        )
+                        IconButton(
+                            onClick = { showAmbientMode = true },
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .liquidGlassChrome(CircleShape, LocalLiquidGlass.current, LiquidGlassPreset.FloatingControls)
+                                .background(
+                                    liquidGlassContainerColor(Color.White.copy(alpha = 0.14f)),
+                                ),
+                        ) {
+                            Icon(
+                                Icons.Rounded.AutoAwesome,
+                                "Ambient Mode",
+                                modifier = Modifier.size(20.dp),
+                                tint = Color.White.copy(alpha = 0.94f),
+                            )
+                        }
+                        IconButton(
+                            onClick = { showTrackMenu = true },
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .liquidGlassChrome(CircleShape, LocalLiquidGlass.current, LiquidGlassPreset.FloatingControls)
+                                .background(
+                                    liquidGlassContainerColor(Color.White.copy(alpha = 0.14f)),
+                                ),
+                        ) {
+                            Icon(
+                                Icons.Filled.MoreVert,
+                                "Song options",
+                                modifier = Modifier.size(22.dp),
+                                tint = Color.White.copy(alpha = 0.94f),
+                            )
+                        }
                     }
                 }
 
@@ -2941,6 +2965,18 @@ private fun FullPlayer(
             onDismiss = { showLyricsOffsetDialog = false },
         )
     }
+    if (showAmbientMode) {
+        val lyricsLines = (lyricsState as? LyricsUiState.Success)?.lines.orEmpty()
+        AmbientModeScreen(
+            player = player,
+            state = state,
+            lyricsLines = lyricsLines,
+            dominantColor = ambientColor,
+            secondaryColor = ambientCompanion,
+            tertiaryColor = ambientDeep,
+            onExit = { showAmbientMode = false },
+        )
+    }
 }
 }
 
@@ -3233,18 +3269,30 @@ private fun MainControls(state: MusicPlayerState, player: MusicPlayer, isTranslu
     // Next looked crushed against the edge. The pill now flexes between a
     // legible floor and its design width; prev/next never clip on any
     // screen size or Android version.
-    val sideSize = if (isTranslucent) 54.dp else 58.dp
-    val gapSize = if (isTranslucent) 18.dp else 16.dp
+    val sideSize = if (isTranslucent) 62.dp else 66.dp
+    val modeButtonSize = if (isTranslucent) 44.dp else 46.dp
+    val gapSize = if (isTranslucent) 14.dp else 14.dp
     androidx.compose.foundation.layout.BoxWithConstraints(
         modifier = Modifier.fillMaxWidth(),
         contentAlignment = Alignment.Center,
     ) {
-        val pillWidth = (maxWidth - sideSize * 2 - gapSize * 2)
-            .coerceIn(112.dp, if (isTranslucent) 180.dp else 188.dp)
         Row(
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(gapSize, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+        val modeBg = if (isTranslucent) Color.White.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.40f)
+        val modeFg = if (isTranslucent) Color.White.copy(alpha = 0.94f) else MaterialTheme.colorScheme.onSurface
+        PlayerModeButton(
+            active = state.shuffleEnabled,
+            description = if (state.shuffleEnabled) "Shuffle on" else "Shuffle off",
+            icon = Icons.Filled.Shuffle,
+            onClick = player::toggleShuffle,
+            background = modeBg,
+            foreground = modeFg,
+            iconSize = 19.dp,
+            modifier = Modifier.size(modeButtonSize),
+        )
         LiquidGlassSurface(
             glassModifier = Modifier.liquidGlassChrome(CircleShape, LocalLiquidGlass.current, LiquidGlassPreset.PlayerControls, interactionSource = prevInteraction),
             onClick = player::previous,
@@ -3265,34 +3313,23 @@ private fun MainControls(state: MusicPlayerState, player: MusicPlayer, isTranslu
                 Icon(Icons.Filled.SkipPrevious, "Previous", Modifier.size(if (isTranslucent) 28.dp else 31.dp))
             }
         }
-        val pillShape = RoundedCornerShape(100)
-        // Single source of truth for "glass is actually refracting": the
-        // container helper returns Transparent only when setting + device
-        // capability + backdrop all hold. The old contentColor checked only
-        // the *setting*, so setting-ON with an inactive effect (incapable
-        // device, missing backdrop) rendered a white icon on the solid-white
-        // fallback below — the "whole white" play button. Gating content on
-        // the same active flag closes that mismatch for every path.
+        val playButtonSize = if (isTranslucent) 76.dp else 80.dp
         val isPillGlassActive = LocalLiquidGlass.current &&
             isLiquidGlassBackdropSupported() &&
             LocalLiquidGlassBackdrop.current != null
         LiquidGlassSurface(
-            glassModifier = Modifier.liquidGlassChrome(pillShape, LocalLiquidGlass.current, LiquidGlassPreset.FloatingControls, interactionSource = playInteraction),
+            glassModifier = Modifier.liquidGlassChrome(CircleShape, LocalLiquidGlass.current, LiquidGlassPreset.FloatingControls, interactionSource = playInteraction),
             onClick = player::togglePlayPause,
             interactionSource = playInteraction,
-            shape = pillShape,
-            // Fallback matches the sibling prev/next buttons (14% white veil,
-            // never solid white): on the full player's dark scrim the white
-            // icon stays readable with or without refraction.
-            color = liquidGlassContainerColor(if (isTranslucent) Color.White.copy(alpha = 0.14f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)),
+            shape = CircleShape,
+            color = liquidGlassContainerColor(if (isTranslucent) Color.White.copy(alpha = 0.18f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)),
             contentColor = if (isPillGlassActive) {
                 if (isTranslucent) Color.White else MaterialTheme.colorScheme.primary
             } else if (isTranslucent) Color.White.copy(alpha = 0.94f) else MaterialTheme.colorScheme.onPrimary,
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
             modifier = Modifier
-                .width(pillWidth)
-                .height(if (isTranslucent) 56.dp else 60.dp)
+                .size(playButtonSize)
                 .graphicsLayer {
                     scaleX = playScale
                     scaleY = playScale
@@ -3322,24 +3359,11 @@ private fun MainControls(state: MusicPlayerState, player: MusicPlayer, isTranslu
                         },
                         label = "playPauseContent",
                     ) { playing ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                        ) {
-                            Icon(
-                                if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = null,
-                                modifier = Modifier.size(if (isTranslucent) 28.dp else 30.dp),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = if (playing) "Pause" else "Play",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                color = androidx.compose.material3.LocalContentColor.current,
-                            )
-                        }
+                        Icon(
+                            if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = if (playing) "Pause" else "Play",
+                            modifier = Modifier.size(if (isTranslucent) 34.dp else 36.dp),
+                        )
                     }
                 }
             }
@@ -3364,6 +3388,20 @@ private fun MainControls(state: MusicPlayerState, player: MusicPlayer, isTranslu
                 Icon(Icons.Filled.SkipNext, "Next", Modifier.size(if (isTranslucent) 28.dp else 31.dp))
             }
         }
+        PlayerModeButton(
+            active = state.repeatMode != Player.REPEAT_MODE_OFF,
+            description = when (state.repeatMode) {
+                Player.REPEAT_MODE_ONE -> "Repeat one"
+                Player.REPEAT_MODE_ALL -> "Repeat all"
+                else -> "Repeat off"
+            },
+            icon = if (state.repeatMode == Player.REPEAT_MODE_ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
+            onClick = player::cycleRepeatMode,
+            background = modeBg,
+            foreground = modeFg,
+            iconSize = 19.dp,
+            modifier = Modifier.size(modeButtonSize),
+        )
         }
     }
 }
@@ -3449,19 +3487,9 @@ private fun PlayerUtilityControls(state: MusicPlayerState, player: MusicPlayer, 
 
     Row(
         Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(if (isTranslucent) 10.dp else 8.dp),
+        horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        PlayerModeButton(
-            active = state.shuffleEnabled,
-            description = if (state.shuffleEnabled) "Shuffle on" else "Shuffle off",
-            icon = Icons.Filled.Shuffle,
-            onClick = player::toggleShuffle,
-            background = edgeButtonBackground,
-            foreground = edgeButtonContent,
-            iconSize = if (isTranslucent) 19.dp else 20.dp,
-            modifier = Modifier.weight(1f).height(if (isTranslucent) 44.dp else 48.dp),
-        )
         val pillLabel = remember(
             state.audioCodec,
             state.bitrateKbps,
@@ -3497,12 +3525,13 @@ private fun PlayerUtilityControls(state: MusicPlayerState, player: MusicPlayer, 
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
             onClick = { showSignalPath = true },
-            modifier = Modifier.weight(1.8f).height(if (isTranslucent) 44.dp else 48.dp)
+            modifier = Modifier
+                .height(if (isTranslucent) 40.dp else 44.dp)
                 .liquidGlassChrome(RoundedCornerShape(24.dp), LocalLiquidGlass.current, LiquidGlassPreset.PlayerControls),
         ) {
             Row(
-                Modifier.fillMaxSize().padding(horizontal = 10.dp),
-                horizontalArrangement = Arrangement.Center,
+                Modifier.padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
@@ -3517,23 +3546,14 @@ private fun PlayerUtilityControls(state: MusicPlayerState, player: MusicPlayer, 
                     } else {
                         MaterialTheme.colorScheme.onPrimaryContainer
                     },
-                    modifier = Modifier.size(if (isSpatialPill) 19.dp else 17.dp),
+                    modifier = Modifier.size(if (isSpatialPill) 18.dp else 16.dp),
                 )
-                // Auto-shrink (never ellipsis "..."): shrink font until the whole label fits.
-                val baseFontSize = if (isTranslucent) 11.sp else 13.sp
-                var pillFontSize by remember(pillLabel, isTranslucent) { mutableStateOf(baseFontSize) }
                 Text(
                     pillLabel,
-                    style = if (isTranslucent) {
-                        MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.4.sp,
-                        )
-                    } else {
-                        MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
-                    },
-                    fontSize = pillFontSize,
-                    textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.4.sp,
+                    ),
                     color = when {
                         signalPath.bitPerfect -> Color(0xFFE6C15A)
                         signalPath.clockFallbackResampled -> Color(0xFFFFB74D)
@@ -3542,32 +3562,9 @@ private fun PlayerUtilityControls(state: MusicPlayerState, player: MusicPlayer, 
                     },
                     maxLines = 1,
                     softWrap = false,
-                    overflow = TextOverflow.Clip,
-                    onTextLayout = { layout ->
-                        if (layout.didOverflowWidth && pillFontSize > 8.sp) {
-                            pillFontSize *= 0.92f
-                        }
-                    },
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .padding(start = 6.dp),
                 )
             }
         }
-        PlayerModeButton(
-            active = state.repeatMode != Player.REPEAT_MODE_OFF,
-            description = when (state.repeatMode) {
-                Player.REPEAT_MODE_ONE -> "Repeat one"
-                Player.REPEAT_MODE_ALL -> "Repeat all"
-                else -> "Repeat off"
-            },
-            icon = if (state.repeatMode == Player.REPEAT_MODE_ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
-            onClick = player::cycleRepeatMode,
-            background = edgeButtonBackground,
-            foreground = edgeButtonContent,
-            iconSize = if (isTranslucent) 19.dp else 20.dp,
-            modifier = Modifier.weight(1f).height(if (isTranslucent) 44.dp else 48.dp),
-        )
     }
     if (showSignalPath) {
         val dac = usbDac.dac

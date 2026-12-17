@@ -64,6 +64,7 @@ class AudioEffectsEngine @Inject constructor(
     @Volatile private var loudnessPreampDb = 0f
     @Volatile private var replayGainTags: ReplayGainTags? = null
     @Volatile private var loudnessGainDb = 0f
+    @Volatile private var spatialContent = false
 
     private var attachedSessionId = C.AUDIO_SESSION_ID_UNSET
     private var toneEffect: ToneEffect? = null
@@ -149,17 +150,8 @@ class AudioEffectsEngine @Inject constructor(
      */
     fun setReplayGainFromFormat(format: Format?) {
         val sampleMime = format?.sampleMimeType?.lowercase().orEmpty()
-        val isAtmos = sampleMime.contains("eac3") || sampleMime.contains("ec-3") ||
-            sampleMime.contains("ac-3") || sampleMime.contains("ac3")
-        val parsedTags = LoudnessNormalizer.parseFromFormat(format)
-        val finalTags = if (parsedTags == null && isAtmos) {
-            // Dolby Atmos masters target -27 to -31 LUFS (dialogue normalization).
-            // Provide +6 dB loudness compensation so Atmos tracks match stereo listening levels.
-            ReplayGainTags(trackGainDb = 6.0f, trackPeak = 0.89f)
-        } else {
-            parsedTags
-        }
-        setReplayGainTags(finalTags)
+        spatialContent = SPATIAL_MIME_MARKERS.any(sampleMime::contains)
+        setReplayGainTags(LoudnessNormalizer.parseFromFormat(format))
     }
 
     fun detach() {
@@ -184,10 +176,16 @@ class AudioEffectsEngine @Inject constructor(
         }
 
         val userEqEnabled = equalizerSettings.enabled
-        val loudnessActive = loudnessMode != LoudnessMode.OFF && loudnessGainDb != 0f
-        val needsTone = userEqEnabled || studioClarityEnabled || loudnessActive
+        // Dolby/spatial decodes reach this path (multichannel skips the native
+        // DSP) mastered around -18 LKFS, far below stereo masters. The makeup
+        // is applied always, not only with normalization on.
+        val outputGainDb = (
+            (if (loudnessMode != LoudnessMode.OFF) loudnessGainDb else 0f) +
+                (if (spatialContent) SPATIAL_MAKEUP_GAIN_DB else 0f)
+            ).coerceIn(-LOUDNESS_GAIN_CLAMP_DB, LOUDNESS_GAIN_CLAMP_DB)
+        val needsTone = userEqEnabled || studioClarityEnabled || outputGainDb != 0f
         if (needsTone) {
-            applyToneEffect(buildCombinedCurve(userEqEnabled, loudnessActive))
+            applyToneEffect(buildCombinedCurve(userEqEnabled, outputGainDb))
         } else {
             releaseToneInternal()
         }
@@ -204,7 +202,7 @@ class AudioEffectsEngine @Inject constructor(
         )
     }
 
-    private fun buildCombinedCurve(userEqEnabled: Boolean, loudnessActive: Boolean): FloatArray =
+    private fun buildCombinedCurve(userEqEnabled: Boolean, outputGainDb: Float): FloatArray =
         FloatArray(EQ_BAND_FREQS_HZ.size) { index ->
             val studioGain = if (studioClarityEnabled) {
                 EqualizerPresets.STUDIO_MASTER.gainsDb.getOrElse(index) { 0f }
@@ -214,10 +212,10 @@ class AudioEffectsEngine @Inject constructor(
             } else 0f
             val combined = studioGain + userGain
             val base = if (combined.isFinite()) combined.coerceIn(-EQ_MAX_GAIN_DB, EQ_MAX_GAIN_DB) else 0f
-            if (!loudnessActive || loudnessGainDb == 0f) {
+            if (outputGainDb == 0f) {
                 base
             } else {
-                val total = base + loudnessGainDb
+                val total = base + outputGainDb
                 if (total.isFinite()) {
                     total.coerceIn(-LOUDNESS_STAGE_MAX_GAIN_DB, LOUDNESS_STAGE_MAX_GAIN_DB)
                 } else {
@@ -371,6 +369,9 @@ class AudioEffectsEngine @Inject constructor(
         const val MAX_BOOST_PERCENT = 200
         const val MAX_BOOST_MILLIBELS = 602
         const val MAX_PRE_LIMITER_BOOST_DB = 1.0f
+        /** Lifts ~-18 LKFS Atmos music toward the level of stereo masters. */
+        const val SPATIAL_MAKEUP_GAIN_DB = 6f
+        val SPATIAL_MIME_MARKERS = listOf("eac3", "ec-3", "ac-3", "ac3", "ac4", "mha1", "mhm1", "atmos", "dolby")
         // Platform-safe per-band ceiling once the uniform loudness offset is
         // added on top of the EQ curve.
         const val LOUDNESS_STAGE_MAX_GAIN_DB = 15f

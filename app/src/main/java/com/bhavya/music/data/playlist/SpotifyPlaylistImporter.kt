@@ -21,6 +21,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
@@ -114,6 +115,17 @@ class SpotifyPlaylistImporter @Inject constructor(
     override suspend fun fetchPlaylistRows(urlOrId: String): ExternalPlaylistResult = withContext(Dispatchers.IO) {
         val id = extractPlaylistId(urlOrId)
             ?: throw IllegalArgumentException("That does not look like a Spotify playlist link.")
+
+        // Try paginated Web API (up to 500 tracks) using an anonymous web-player token first.
+        val apiResult = runCatching {
+            val token = fetchAnonymousWebToken()
+            if (!token.isNullOrBlank()) fetchViaWebApi(id, token, maxTracks = 500) else null
+        }.getOrNull()
+        if (apiResult != null && apiResult.rows.isNotEmpty()) {
+            return@withContext apiResult
+        }
+
+        // Fallback to public embed page (capped at ~100 tracks by Spotify).
         val request = Request.Builder()
             .url("$EMBED_BASE$id")
             .header("User-Agent", DESKTOP_USER_AGENT)
@@ -127,6 +139,79 @@ class SpotifyPlaylistImporter @Inject constructor(
             response.body?.string().orEmpty()
         }
         parseEmbedPage(html)
+    }
+
+    private fun fetchAnonymousWebToken(): String? {
+        val request = Request.Builder()
+            .url("https://open.spotify.com/get_access_token?reason=transport&productType=web_player")
+            .header("User-Agent", DESKTOP_USER_AGENT)
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        return client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return@use null
+            val body = response.body?.string().orEmpty()
+            val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return@use null
+            root["accessToken"]?.let { (it as? JsonPrimitive)?.contentOrNull }
+        }
+    }
+
+    private fun fetchViaWebApi(id: String, token: String, maxTracks: Int): ExternalPlaylistResult? {
+        val metaReq = Request.Builder()
+            .url("https://api.spotify.com/v1/playlists/$id?fields=name,tracks.total")
+            .header("Authorization", "Bearer $token")
+            .header("User-Agent", DESKTOP_USER_AGENT)
+            .get()
+            .build()
+        val title = client.newCall(metaReq).execute().use { response ->
+            if (!response.isSuccessful) return null
+            val body = response.body?.string().orEmpty()
+            val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+            obj?.get("name")?.let { (it as? JsonPrimitive)?.contentOrNull }?.clean()
+        } ?: "Spotify Playlist"
+
+        val rows = mutableListOf<ExternalTrackRow>()
+        var offset = 0
+        while (offset < maxTracks) {
+            val pageReq = Request.Builder()
+                .url("https://api.spotify.com/v1/playlists/$id/tracks?limit=100&offset=$offset&fields=items(track(name,artists(name),album(name))),next")
+                .header("Authorization", "Bearer $token")
+                .header("User-Agent", DESKTOP_USER_AGENT)
+                .get()
+                .build()
+            val pageBody = client.newCall(pageReq).execute().use { response ->
+                if (!response.isSuccessful) return@use null
+                response.body?.string()
+            } ?: break
+
+            val pageObj = runCatching { json.parseToJsonElement(pageBody).jsonObject }.getOrNull() ?: break
+            val items = pageObj["items"] as? JsonArray ?: break
+            if (items.isEmpty()) break
+
+            for (item in items) {
+                val track = (item as? JsonObject)?.get("track") as? JsonObject ?: continue
+                val trackName = (track["name"] as? JsonPrimitive)?.contentOrNull?.clean().orEmpty()
+                if (trackName.isBlank()) continue
+                val artists = (track["artists"] as? JsonArray)
+                    ?.mapNotNull { ((it as? JsonObject)?.get("name") as? JsonPrimitive)?.contentOrNull?.clean() }
+                    ?.filter { it.isNotBlank() }
+                    ?.joinToString(", ")
+                    .orEmpty()
+                val album = ((track["album"] as? JsonObject)?.get("name") as? JsonPrimitive)?.contentOrNull?.clean()
+                rows += ExternalTrackRow(title = trackName, artist = artists, album = album)
+                if (rows.size >= maxTracks) break
+            }
+
+            val hasNext = (pageObj["next"] as? JsonPrimitive)?.contentOrNull != null
+            if (!hasNext || items.size < 100) break
+            offset += items.size
+        }
+
+        return ExternalPlaylistResult(
+            source = ExternalPlaylistSource.SPOTIFY,
+            title = title,
+            rows = rows,
+        )
     }
 
     /**
