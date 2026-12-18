@@ -125,6 +125,12 @@ jobs:
       - name: Upload APKs to Release
         uses: softprops/action-gh-release@v2
         with:
+          generate_release_notes: true
+          body: |
+            ## Which APK Should I Download?
+            - **`Bhavyam-v2.3-universal.apk`** — **Recommended** for **Android 8.0+** (all architectures, standard compressed APK).
+            - **`Bhavyam-v2.3-universal-uncompressed.apk`** — For **Android 8.0+** (uncompressed APK, larger file, faster startup/install).
+            - **`Bhavyam-v2.3-android7.apk`** — Legacy build for **Android 7.0 / 7.1 (API 24–25)**.
           files: |
             final_apk/*.apk
             final_apk/SHA256SUMS.txt
