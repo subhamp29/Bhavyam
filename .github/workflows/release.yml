@@ -127,6 +127,19 @@ jobs:
         with:
           generate_release_notes: true
           body: |
+            ## What's New (UI & Features)
+            - **Ambient Mode**: Added an Ambient Mode entry point in the expanded player's top bar with a fullscreen landscape UI, live synced lyrics, and the `WavySeekBar` playing bar.
+            - **Liquid Glass UI**: Replaced frosted glass with refracting liquid glass chrome and smooth spring layout-size animation on the Ambient Mode bottom pill (no edge clipping).
+            - **Main Player Controls**: Updated the main player transport with a circular liquid-droplet Play/Pause button, enlarged Previous/Next buttons, Shuffle/Repeat flanking the transport, and a bottom song-quality bar.
+            - **Obsidian Glass Widget**: Upgraded the widget with prismatic liquid-glass refraction and circular droplet controls.
+
+            ## Bug Fixes
+            - Fixed Ambient Mode lyrics sync by reading live `positionMs` from `player.state`.
+            - Fixed Ambient Mode close (`X`) button z-order so it always receives clicks.
+            - Sanitized mojibake characters (`â€”` → `—`) in the Signal Path dialog details and subtitle.
+            - Reduced initial lossless timeout for fast Opus playback start with seamless background Hi-Res Lossless upgrade, plus `SocketTimeoutException` retry and HTTP 401/403 early exit in `LosslessMusicApi`.
+            - Fixed missing `jsonObject` import in `SpotifyPlaylistImporter`.
+
             ## Which APK Should I Download?
             - **`Bhavyam-v2.3-universal.apk`** — **Recommended** for **Android 8.0+** (all architectures, standard compressed APK).
             - **`Bhavyam-v2.3-universal-uncompressed.apk`** — For **Android 8.0+** (uncompressed APK, larger file, faster startup/install).
