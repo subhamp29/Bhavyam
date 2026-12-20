@@ -301,9 +301,9 @@ class PlayerViewModel @Inject constructor(
     val chromeState = player.chromeState
     val progressState = player.progressState
     val fullPlayerState = player.state
-        .map { it.copy(positionMs = 0L, bufferedPositionMs = 0L) }
+        .map { it.copy(positionMs = 0L, bufferedPositionMs = 0L, sleepTimerRemainingMs = null) }
         .distinctUntilChanged()
-        .stateIn(viewModelScope, SharingStarted.Eagerly, player.state.value.copy(positionMs = 0L, bufferedPositionMs = 0L))
+        .stateIn(viewModelScope, SharingStarted.Eagerly, player.state.value.copy(positionMs = 0L, bufferedPositionMs = 0L, sleepTimerRemainingMs = null))
     val settings: StateFlow<com.bhavya.music.data.local.MiscSettings> = settingsPreferences.settings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), com.bhavya.music.data.local.MiscSettings())
     val beatEnergy: StateFlow<BeatEnergySnapshot?> = player.beatEnergy
@@ -713,7 +713,7 @@ fun PlayerHost(
                 )
                 
                 // Sleep Timer Button
-                val sleepRemainingMs = viewModel.player.state.collectAsStateWithLifecycle().value.sleepTimerRemainingMs
+                val sleepRemainingMs = viewModel.player.sleepTimerSecondsState.collectAsStateWithLifecycle().value
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)

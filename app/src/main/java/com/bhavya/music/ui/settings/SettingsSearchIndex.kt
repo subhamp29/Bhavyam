@@ -402,6 +402,24 @@ object SettingsSearchIndex {
             )
             add(
                 SettingsEntry(
+                    id = "appearance.transition_style",
+                    title = "Screen Animation",
+                    subtitle = "Spring, zoom from where you tap, stacked cards or Windows Phone turnstile",
+                    keywords = listOf(
+                        "animation", "transition", "zoom", "cards", "spring", "motion",
+                        "page transition", "screen animation", "open animation",
+                        "windows phone", "metro", "turnstile"
+                    ),
+                    icon = Icons.Filled.Waves,
+                    iconContainer = { MaterialTheme.colorScheme.secondaryContainer },
+                    iconTint = { MaterialTheme.colorScheme.onSecondaryContainer },
+                    parentTab = SettingsTab.APPEARANCE,
+                    section = "Appearance",
+                    type = EntryType.CUSTOM,
+                )
+            )
+            add(
+                SettingsEntry(
                     id = "appearance.dynamic_now_playing",
                     title = "Dynamic Now Playing Screen",
                     subtitle = "Adaptive color background on the now playing screen driven by album art",

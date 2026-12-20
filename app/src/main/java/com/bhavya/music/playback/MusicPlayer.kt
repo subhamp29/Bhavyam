@@ -376,6 +376,16 @@ class MusicPlayer @Inject constructor(
         }
         .distinctUntilChanged()
         .stateIn(applicationScope, SharingStarted.Eagerly, PlaybackChromeState())
+    /**
+     * Sleep-timer countdown floored to whole seconds. The raw value changes on
+     * every 60 ms ticker pass, so any composable reading it from [state]
+     * recomposed ~16x/s. The UI only shows mm:ss, so flooring to the second is
+     * visually identical and cuts that to 1x/s.
+     */
+    val sleepTimerSecondsState: StateFlow<Long?> = state
+        .map { s -> s.sleepTimerRemainingMs?.let { (it / 1000L) * 1000L } }
+        .distinctUntilChanged()
+        .stateIn(applicationScope, SharingStarted.Eagerly, null)
     val progressState: StateFlow<PlaybackProgressState> = state
         .map {
             val dur = if (it.durationMs > 0L) it.durationMs else (it.current?.durationMs ?: findKnownDuration(it.current) ?: 0L)
@@ -527,10 +537,70 @@ class MusicPlayer @Inject constructor(
                 ),
             )
         val defaultDataSourceFactory = androidx.media3.datasource.DefaultDataSource.Factory(appContext, httpUpstream)
+        // googlevideo throttles or refuses long/open-ended Range requests and
+        // expires signed URLs mid-song. Chunked ranges (googlevideo hosts
+        // only; everything else passes straight through) plus an in-place URL
+        // refresh on 403/410 keep a song playing instead of dying halfway.
+        val chunkedUpstreamFactory = androidx.media3.datasource.DataSource.Factory {
+            ChunkedRangeDataSource(
+                upstream = defaultDataSourceFactory.createDataSource(),
+                refresher = ::refreshRejectedYouTubeUrl,
+            )
+        }
         CacheDataSource.Factory()
             .setCache(mediaCache)
-            .setUpstreamDataSourceFactory(defaultDataSourceFactory)
+            .setUpstreamDataSourceFactory(chunkedUpstreamFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
+
+    /** Refused googlevideo URL -> the same-file replacement already minted for it. */
+    private val refreshedYouTubeUrls = ConcurrentHashMap<String, ChunkedRangeDataSource.Replacement>()
+
+    /**
+     * Seamless mid-song URL swap, called on the loader thread when a chunk is
+     * refused (403/410). Re-resolves the same video and accepts the result
+     * only if it is byte-identical in layout (same itag AND content length),
+     * so the read continues at the same offset with no error and no gap.
+     * Anything else returns null and the normal error/retry path takes over.
+     */
+    private fun refreshRejectedYouTubeUrl(failedUri: Uri): ChunkedRangeDataSource.Replacement? {
+        val failedUrl = failedUri.toString()
+        refreshedYouTubeUrls[failedUrl]?.let { return it }
+        val candidate = preparedStreams.values.firstOrNull { it.url == failedUrl }?.youtubeCandidate
+            ?: return null
+        val itag = candidate.itag ?: return null
+        val contentLength = candidate.contentLength?.takeIf { it > 0L } ?: return null
+        val fresh = runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(SEAMLESS_URL_REFRESH_TIMEOUT_MS) {
+                runCatching {
+                    innerTube.invalidateCache(candidate.videoId)
+                    innerTube.resolveAudioStream(candidate.videoId)
+                }.getOrNull()
+            }
+        } ?: run {
+            innerTube.reportPlaybackFailure(candidate.videoId, candidate)
+            return null
+        }
+        if (fresh.itag != itag || fresh.contentLength != contentLength || fresh.url == failedUrl) {
+            innerTube.reportPlaybackFailure(candidate.videoId, candidate)
+            android.util.Log.i(
+                "MusicPlayer",
+                "[SEAMLESS] no same-file replacement for ${candidate.videoId} " +
+                    "(itag ${fresh.itag}/$itag, length ${fresh.contentLength}/$contentLength)",
+            )
+            return null
+        }
+        android.util.Log.i(
+            "MusicPlayer",
+            "[SEAMLESS] swapped refused URL for ${candidate.videoId}: ${candidate.clientProfile} -> ${fresh.clientProfile}",
+        )
+        val replacement = ChunkedRangeDataSource.Replacement(
+            uri = Uri.parse(fresh.url),
+            requestHeaders = fresh.requestHeaders,
+        )
+        if (refreshedYouTubeUrls.size > MAX_REFRESHED_URL_ENTRIES) refreshedYouTubeUrls.clear()
+        refreshedYouTubeUrls[failedUrl] = replacement
+        return replacement
     }
 
     /**
@@ -6294,6 +6364,9 @@ class MusicPlayer @Inject constructor(
         const val MAX_SILENT_RECOVERIES = 2
         const val PLAYBACK_RETRY_BASE_DELAY_MS = 350L
         const val PLAYBACK_RETRY_JITTER_MS = 250L
+        /** Max wait for a same-file URL re-mint when a chunk is refused mid-song. */
+        const val SEAMLESS_URL_REFRESH_TIMEOUT_MS = 12_000L
+        const val MAX_REFRESHED_URL_ENTRIES = 64
         const val MEDIA_STREAM_CACHE_BYTES = 64L * 1024 * 1024
         const val NEXT_TRACK_PREFETCH_BYTES = 1L * 1024 * 1024
         const val NEXT_TRACK_PREFETCH_DELAY_MS = 500L

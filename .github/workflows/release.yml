@@ -127,23 +127,37 @@ jobs:
         with:
           generate_release_notes: true
           body: |
-            ## What's New (UI & Features)
-            - **Ambient Mode**: Added an Ambient Mode entry point in the expanded player's top bar with a fullscreen landscape UI, live synced lyrics, and the `WavySeekBar` playing bar.
-            - **Liquid Glass UI**: Replaced frosted glass with refracting liquid glass chrome and smooth spring layout-size animation on the Ambient Mode bottom pill (no edge clipping).
-            - **Main Player Controls**: Updated the main player transport with a circular liquid-droplet Play/Pause button, enlarged Previous/Next buttons, Shuffle/Repeat flanking the transport, and a bottom song-quality bar.
-            - **Obsidian Glass Widget**: Upgraded the widget with prismatic liquid-glass refraction and circular droplet controls.
+            ## 1. What's New
+            - **Screen Animation Styles**: Choose how screens open and close under **Settings → Appearance → Screen Animation** — **Spring**, **Zoom**, **Cards**, or **Metro (Windows Phone Turnstile)** (`ScreenTransitionStyle`, `ScreenTransitions`, `WindowsPhoneTurnstile`).
+            - **Dock Scrubbing (`DockScrubber`)**: Slide your finger along the bottom navigation dock to scrub directly across tabs with 1:1 pager and glass-thumb tracking.
+            - **Chunked Range Streaming & Seamless URL Refresh**: Added `ChunkedRangeDataSource` for `googlevideo` streams with mid-song 403/410 URL refresh so playback continues seamlessly at the same byte offset without dropping out.
+            - **Settings Search**: Indexed the new **Screen Animation** option in Settings Search.
 
-            ## Bug Fixes
-            - Fixed Ambient Mode lyrics sync by reading live `positionMs` from `player.state`.
-            - Fixed Ambient Mode close (`X`) button z-order so it always receives clicks.
-            - Sanitized mojibake characters (`â€”` → `—`) in the Signal Path dialog details and subtitle.
-            - Reduced initial lossless timeout for fast Opus playback start with seamless background Hi-Res Lossless upgrade, plus `SocketTimeoutException` retry and HTTP 401/403 early exit in `LosslessMusicApi`.
-            - Fixed missing `jsonObject` import in `SpotifyPlaylistImporter`.
+            ## 2. What's Improved
+            - **Artwork Resolution & Data Usage**: Upgraded `ArtworkNormalizer`, `ArtworkRepository`, `ITunesArtworkProvider`, and `ArtworkImage` with YouTube/Last.fm thumbnail upscaling, stricter artist matching, upload-noise stripping (`- Topic`, `VEVO`, official video tags), and smaller cellular/mobile-data artwork variants.
+            - **Predictive Back Navigation**: Refined `PredictiveBackScreen` gesture behavior to pair smoothly with the new screen transition styles.
+            - **Sleep Timer Efficiency**: Added `sleepTimerSecondsState` in `MusicPlayer` to floor updates to whole seconds, cutting UI recompositions from ~16×/s to 1×/s.
+            - **Navigation Transitions**: Synced the selected transition style from `BhavyaTheme` to `NavGraph` and `PlayerHost` with zero-overhead reads.
 
-            ## Which APK Should I Download?
-            - **`Bhavyam-v2.3-universal.apk`** — **Recommended** for **Android 8.0+** (all architectures, standard compressed APK).
-            - **`Bhavyam-v2.3-universal-uncompressed.apk`** — For **Android 8.0+** (uncompressed APK, larger file, faster startup/install).
-            - **`Bhavyam-v2.3-android7.apk`** — Legacy build for **Android 7.0 / 7.1 (API 24–25)**.
+            ## 3. What's Fixed
+            - **Mid-Song Playback Drops**: Prevented `googlevideo` long/open-ended Range throttling and expired signed URLs from killing playback halfway through a track.
+            - **Stuck Dock Drags**: Switched `DockScrubber` to conflated absolute target positions and isolated per-drag coroutine sessions so fast slides never stall or reflow tab labels mid-drag.
+            - **Mismatched iTunes Artwork**: Excluded older loose-match iTunes covers so artwork re-resolves accurately with the stricter matcher.
+            - **Excessive Recomposition**: Stopped sleep-timer ticker emissions from unnecessarily recomposing UI composables on every 60 ms tick.
+
+            ## 4. Versions & Compatibility
+            - **App Version**: `v2.4` (`versionCode 36`)
+            - **Target SDK**: Android 15 (API 35)
+            - **Compile SDK**: API 37
+            - **Architectures**: Universal (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`)
+
+            | APK | Android Compatibility | Notes |
+            | --- | --- | --- |
+            | **`Bhavyam-v2.4-1-universal.apk`** | **Android 10+ (API 29–35+)** | **Recommended** — standard compressed universal APK, smallest download |
+            | **`Bhavyam-v2.4-universal-uncompressed.apk`** | **Android 10+ (API 29–35+)** | Uncompressed universal APK — larger file, faster install/startup |
+            | **`Bhavyam-v2.4-android7.apk`** | **Android 7.0+ (API 24–28+)** | Legacy compressed universal APK for Android 7.0 / 7.1 / 8.x / 9.x devices |
+
+            > Checksums are included in `SHA256SUMS.txt`. All builds include 16 KB page-size support (`ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON`).
           files: |
             final_apk/*.apk
             final_apk/SHA256SUMS.txt

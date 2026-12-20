@@ -1,5 +1,6 @@
 package com.bhavya.music.ui.common
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Icon
@@ -13,6 +14,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -26,17 +28,22 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
 /**
- * Faithful port of home.js's art-loading behavior for a single row:
- *  - If the track already carries a real (non-placeholder) Last.fm image,
- *    show it directly — zero network calls, matching `!t.image` gating in
- *    enrichTracksWithArt()/​_enrichHomeArt().
- *  - Otherwise, request resolution (Last.fm track.getInfo -> iTunes) the
- *    moment this row enters composition, and recompose automatically the
- *    instant the shared resolved-map StateFlow reports a result — whether
- *    that's this frame or several seconds later.
- *  - Only shows the fallback icon once every provider has genuinely
- *    reported no art (resolved value == ""); shows nothing but the
- *    caller's own background while still resolving.
+ * Shows a track's cover at the best quality available.
+ *
+ * Which image wins, in order:
+ *  1. A cover extracted from the user's own file (`file://`) — never replaced by an
+ *     online lookup, and no lookup is started for it.
+ *  2. The high-resolution cover resolved by [ArtworkViewModel] (Apple Music, Tidal,
+ *     Deezer, Spotify, YouTube Music, Last.fm — in that order, see ArtworkRepository).
+ *  3. While that lookup is still running, the track's own embedded thumbnail, upscaled
+ *     (YouTube's `=w120-h120` / `hqdefault` become 1200px / `maxresdefault`) so
+ *     something sharp is on screen immediately.
+ *
+ * Before this, a track that already carried any thumbnail showed it as-is and never
+ * looked for a better one, which is why covers looked like 144p/240p. The last
+ * successfully drawn image is kept as the placeholder, so swapping the embedded
+ * thumbnail for the high-res cover crossfades instead of flashing blank.
+ * The fallback icon appears only once every source has reported nothing.
  */
 @Composable
 fun ArtworkImage(
@@ -51,27 +58,6 @@ fun ArtworkImage(
     artworkViewModel: ArtworkViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
-    var embeddedFailed by remember(name, artist, embeddedUrl) { mutableStateOf(false) }
-    if (ArtworkNormalizer.isRealImage(embeddedUrl) && !embeddedFailed) {
-        val model = remember(embeddedUrl, decodeSizePx, transformations, context) {
-            val builder = ImageRequest.Builder(context).data(embeddedUrl)
-            if (decodeSizePx != null) builder.size(decodeSizePx)
-            if (transformations.isNotEmpty()) builder.transformations(transformations)
-            builder.build()
-        }
-        Box(modifier = modifier, contentAlignment = alignment) {
-            AsyncImage(
-                model = model,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                alignment = alignment,
-                modifier = Modifier.fillMaxSize(),
-                onError = { embeddedFailed = true },
-            )
-        }
-        return
-    }
-
     val key = remember(name, artist) { ArtworkNormalizer.cacheKey(name, artist) }
     // Collect ONLY this row's slot of the shared resolved-map. Collecting the
     // whole map meant every resolution anywhere recomposed every visible
@@ -81,42 +67,75 @@ fun ArtworkImage(
         artworkViewModel.resolved.map { it[key] }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = artworkViewModel.resolved.value[key])
     var resolvedFailed by remember(key, resolvedUrl) { mutableStateOf(false) }
+    var embeddedFailed by remember(name, artist, embeddedUrl) { mutableStateOf(false) }
     var refreshRequested by remember(key) { mutableStateOf(false) }
+    var lastSuccessfulPainter by remember(key) { mutableStateOf<Painter?>(null) }
 
-    LaunchedEffect(key, embeddedFailed) {
-        if (embeddedFailed) {
+    val localCover = embeddedUrl?.startsWith("file://") == true && !embeddedFailed
+
+    LaunchedEffect(key, resolvedFailed, localCover) {
+        if (localCover) return@LaunchedEffect
+        if (resolvedFailed && !refreshRequested) {
             refreshRequested = true
             artworkViewModel.refresh(name, artist)
-        } else if (resolvedUrl.isNullOrBlank()) {
+        } else if (resolvedUrl == null) {
             artworkViewModel.resolve(name, artist)
         }
     }
 
+    val highResUrl = resolvedUrl?.takeIf { it.isNotBlank() }
+    val useHighRes = highResUrl != null && !resolvedFailed
+    val displayUrl = when {
+        localCover -> embeddedUrl
+        useHighRes -> highResUrl
+        ArtworkNormalizer.isRealImage(embeddedUrl) && !embeddedFailed ->
+            ArtworkNormalizer.upscaleYoutubeArtwork(embeddedUrl)
+        else -> null
+    }
+
+    val retainedPainter = lastSuccessfulPainter
     Box(modifier = modifier, contentAlignment = alignment) {
-        when {
-            !resolvedUrl.isNullOrBlank() && !resolvedFailed -> {
-                val model = remember(resolvedUrl, decodeSizePx, transformations, context) {
-                    val builder = ImageRequest.Builder(context).data(resolvedUrl)
-                    if (decodeSizePx != null) builder.size(decodeSizePx)
-                    if (transformations.isNotEmpty()) builder.transformations(transformations)
-                    builder.build()
-                }
-                AsyncImage(
-                    model = model,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    alignment = alignment,
-                    modifier = Modifier.fillMaxSize(),
-                    onError = {
-                        resolvedFailed = true
-                        if (!refreshRequested) {
-                            refreshRequested = true
-                            artworkViewModel.refresh(name, artist)
-                        }
-                    },
-                )
+        if (!displayUrl.isNullOrBlank()) {
+            val model = remember(displayUrl, decodeSizePx, transformations, context) {
+                val builder = ImageRequest.Builder(context)
+                    .data(displayUrl)
+                    .diskCacheKey(displayUrl)
+                    .crossfade(300)
+                if (decodeSizePx != null) builder.size(decodeSizePx)
+                if (transformations.isNotEmpty()) builder.transformations(transformations)
+                builder.build()
             }
-            else -> Icon(
+            AsyncImage(
+                model = model,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alignment = alignment,
+                placeholder = retainedPainter,
+                error = retainedPainter,
+                onSuccess = { lastSuccessfulPainter = it.painter },
+                modifier = Modifier.fillMaxSize(),
+                onError = {
+                    // A failed upscaled/high-res URL falls back one step instead of
+                    // leaving the row empty: high-res -> embedded -> icon.
+                    if (localCover) {
+                        embeddedFailed = true
+                    } else if (useHighRes) {
+                        resolvedFailed = true
+                    } else {
+                        embeddedFailed = true
+                    }
+                },
+            )
+        } else if (retainedPainter != null) {
+            Image(
+                painter = retainedPainter,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alignment = alignment,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Icon(
                 fallbackIcon,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (resolvedUrl == null) 0.35f else 0.6f),

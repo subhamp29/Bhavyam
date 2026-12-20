@@ -8,6 +8,7 @@ import com.bhavya.music.data.backup.RestoreResult
 import com.bhavya.music.data.generate.GenerateRepository
 import com.bhavya.music.data.local.AccentMode
 import com.bhavya.music.data.local.ThemeMode
+import com.bhavya.music.data.local.ScreenTransitionStyle
 import com.bhavya.music.data.local.AppLanguage
 import com.bhavya.music.data.local.EqualizerSettings
 import com.bhavya.music.data.local.LyricsUiVersion
@@ -418,6 +419,7 @@ class SettingsViewModel @Inject constructor(
     fun setThemeMode(mode: ThemeMode) = launchSettingsAction("update theme mode") { themeRepository.setThemeMode(mode) }
     fun setAmoled(enabled: Boolean) = launchSettingsAction("update AMOLED mode") { themeRepository.setAmoled(enabled) }
     fun setLiquidGlass(enabled: Boolean) = launchSettingsAction("update Liquid Glass") { themeRepository.setLiquidGlass(enabled) }
+    fun setTransitionStyle(style: ScreenTransitionStyle) = launchSettingsAction("update screen animation") { themeRepository.setTransitionStyle(style) }
     fun setAccentMode(mode: AccentMode) = launchSettingsAction("update accent mode") { themeRepository.setMode(mode) }
     fun setManualAccent(color: Color) = launchSettingsAction("update accent color") { themeRepository.setManualAccent(color) }
     fun openColorWheel() = _uiState.update { it.copy(showColorWheel = true) }

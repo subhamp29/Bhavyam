@@ -108,6 +108,7 @@ import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Waves
 import com.bhavya.music.data.local.LyricsAnimation
+import com.bhavya.music.data.local.ScreenTransitionStyle
 import com.bhavya.music.data.local.LyricsProvider
 import com.bhavya.music.data.local.LyricsUiVersion
 import com.bhavya.music.ui.player.LyricsOffsetDialog
@@ -1022,7 +1023,7 @@ fun SettingsScreen(
                     // devices, so the switch must not be operable there. Same predicate the
                     // renderer gates on — see LiquidGlass.kt:isDeviceGlassCapable().
                     val liquidGlassAvailable = isDeviceGlassCapable()
-                    SettingsGroup(rowCount = 7) { index, position ->
+                    SettingsGroup(rowCount = 8) { index, position ->
                         when (index) {
                             0 -> ThemeModeSelectorCard(
                                 currentThemeMode = theme.themeMode,
@@ -1106,6 +1107,12 @@ fun SettingsScreen(
                                 onClick = onOpenHomeSections,
                                 position = position,
                                 isHighlighted = (highlightedSettingId == "appearance.home_sections"),
+                            )
+                            7 -> TransitionStyleSelectorCard(
+                                current = theme.transitionStyle,
+                                onSelect = viewModel::setTransitionStyle,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "appearance.transition_style"),
                             )
                         }
                     }
@@ -2604,6 +2611,65 @@ private fun ThemeModeSelectorCard(
                     }
                     onSelectThemeMode(mode)
                 },
+            )
+        }
+    }
+}
+
+@Composable
+private fun TransitionStyleSelectorCard(
+    current: ScreenTransitionStyle,
+    onSelect: (ScreenTransitionStyle) -> Unit,
+    position: GroupPosition = GroupPosition.SINGLE,
+    isHighlighted: Boolean = false,
+) {
+    val shape = groupShape(position)
+
+    Card(
+        shape = shape,
+        colors = CardDefaults.cardColors(
+            containerColor = if (isHighlighted) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surfaceContainerHigh
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .settingHighlightGlow(isHighlighted = isHighlighted, shape = shape),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconBadge(
+                    Icons.Filled.Waves,
+                    MaterialTheme.colorScheme.secondaryContainer,
+                    MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        stringResource(R.string.settings_transition_style),
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        stringResource(R.string.settings_transition_style_sub),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            val styles = ScreenTransitionStyle.entries
+            val items = listOf(
+                ConnectedButtonItem(stringResource(R.string.transition_style_spring)),
+                ConnectedButtonItem(stringResource(R.string.transition_style_zoom)),
+                ConnectedButtonItem(stringResource(R.string.transition_style_cards)),
+                ConnectedButtonItem(stringResource(R.string.transition_style_metro)),
+            )
+            ConnectedButtonGroup(
+                items = items,
+                selectedIndex = styles.indexOf(current).coerceAtLeast(0),
+                onSelect = { idx -> onSelect(styles[idx]) },
             )
         }
     }

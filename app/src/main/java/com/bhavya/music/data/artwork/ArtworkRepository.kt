@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -72,10 +73,12 @@ class ArtworkRepository @Inject constructor(
                 // inflated startup DB work and the first map copy.
                 val cachedEntities = cacheDao.getNewest(MAX_ARTWORK_MEMORY_ENTRIES).asReversed()
                 val validMap = cachedEntities
-                    .filter { it.url.isNotBlank() && now - it.timestampMillis < DISK_CACHE_TTL_MILLIS }
-                    .associate { it.cacheKey to it.url }
+                    // Only covers that came from a high-resolution source are trusted.
+                    // Older low-res entries (video thumbnails, 600px iTunes) re-resolve.
+                    .filter { it.url.isNotBlank() && now - it.timestampMillis < DISK_CACHE_TTL_MILLIS && it.provider in ArtworkNormalizer.HIGH_RES_PROVIDERS }
+                    .associate { it.cacheKey to ArtworkNormalizer.upgradeLastFm(it.url) }
                 _resolved.update { validMap + it }
-                Log.d(TAG, "Pre-warmed memory cache with ${validMap.size} artwork entries")
+                Log.d(TAG, "Pre-warmed memory cache with ${validMap.size} high-res artwork entries")
                 cacheDao.deleteOlderThan(now - DISK_CACHE_TTL_MILLIS)
                 cacheDao.trimToNewest(MAX_ARTWORK_DB_ENTRIES)
             } catch (e: Exception) {
@@ -119,45 +122,22 @@ class ArtworkRepository @Inject constructor(
         if (alreadyRunning) return
 
         try {
-            // 2. Disk (Room) cache — persists across relaunches.
+            // 2. Disk (Room) cache — persists across relaunches. Only high-res
+            // providers count; anything older re-resolves at full quality.
             val cached = try {
                 cacheDao.get(key)
             } catch (e: Exception) {
                 null
             }
             if (cached != null && cached.url.isNotBlank() && System.currentTimeMillis() - cached.timestampMillis < DISK_CACHE_TTL_MILLIS) {
-                publish(key, cached.url)
-                return
+                if (cached.provider in ArtworkNormalizer.HIGH_RES_PROVIDERS) {
+                    publish(key, ArtworkNormalizer.upgradeLastFm(cached.url))
+                    return
+                }
             }
 
-            // 3. Multi-provider race, bounded across all visible rows.
-            val winner = networkRaceSemaphore.withPermit {
-                val channel = kotlinx.coroutines.channels.Channel<Pair<String, String?>>(3)
-                val jobs = mutableListOf<kotlinx.coroutines.Job>()
-                jobs += scope.launch(Dispatchers.IO) {
-                    channel.trySend("deezer" to fetchDeezer(name, artist))
-                }
-                jobs += scope.launch(Dispatchers.IO) {
-                    channel.trySend("itunes" to safeFetch("iTunes", name, artist) {
-                        itunes.fetchArtworkUrl(name, artist)
-                    })
-                }
-                jobs += scope.launch(Dispatchers.IO) {
-                    channel.trySend("youtube" to fetchYouTubeMusic(name, artist))
-                }
-                try {
-                    kotlinx.coroutines.withTimeoutOrNull(3_000L) {
-                        repeat(3) {
-                            val (provider, url) = channel.receive()
-                            if (!url.isNullOrBlank()) return@withTimeoutOrNull provider to url
-                        }
-                        null
-                    }
-                } finally {
-                    channel.close()
-                    jobs.forEach { it.cancel() }
-                }
-            }
+            // 3. Strict quality order, bounded across all visible rows.
+            val winner = networkRaceSemaphore.withPermit { fetchBestArtwork(name, artist) }
 
             if (winner != null) {
                 save(key, winner.first, winner.second)
@@ -169,23 +149,210 @@ class ArtworkRepository @Inject constructor(
         }
     }
 
+    /**
+     * Tries every cover source in strict quality order and returns (provider, url) of the
+     * first hit, or null. Apple Music (1200px) > Tidal (1280px) > Deezer (1000px) >
+     * Spotify (640px) > YouTube Music (1200px) > Last.fm (770px) > a YouTube video
+     * thumbnail as the very last resort. Sources are queried in parallel, but a lower
+     * one is only used when every higher one found nothing.
+     */
+    private suspend fun fetchBestArtwork(name: String, artist: String): Pair<String, String>? {
+        val (qName, qArtist) = ArtworkNormalizer.searchTerms(name, artist)
+        return withContext(Dispatchers.IO) {
+            val appleJob = async { safeFetch("Apple Music", qName, qArtist) { itunes.fetchArtworkUrl(qName, qArtist) } }
+            val tidalJob = async { safeFetch("Tidal", qName, qArtist) { fetchTidal(qName, qArtist) } }
+            val deezerJob = async { safeFetch("Deezer", qName, qArtist) { fetchDeezer(qName, qArtist) } }
+            val spotifyJob = async { safeFetch("Spotify", name, artist) { fetchSpotify(name, artist) } }
+
+            // Priority 1: Apple Music (1200x1200 master art)
+            val appleUrl = appleJob.await()
+            if (!appleUrl.isNullOrBlank()) {
+                tidalJob.cancel()
+                deezerJob.cancel()
+                spotifyJob.cancel()
+                return@withContext ArtworkNormalizer.ITUNES_ARTIST_MATCH_CACHE_PROVIDER to appleUrl
+            }
+
+            // Priority 2: Tidal (1280x1280)
+            val tidalUrl = tidalJob.await()
+            if (!tidalUrl.isNullOrBlank()) {
+                deezerJob.cancel()
+                spotifyJob.cancel()
+                return@withContext "tidal" to tidalUrl
+            }
+
+            // Priority 3: Deezer (1000x1000 cover_xl)
+            val deezerUrl = deezerJob.await()
+            if (!deezerUrl.isNullOrBlank()) {
+                spotifyJob.cancel()
+                return@withContext "deezer" to deezerUrl
+            }
+
+            // Priority 4: Spotify (640x640, only when a Spotify link is available)
+            val spotifyUrl = spotifyJob.await()
+            if (!spotifyUrl.isNullOrBlank()) {
+                return@withContext "spotify" to spotifyUrl
+            }
+
+            // Priority 5: YouTube Music's own square album art (upscaled to 1200px).
+            // It beats Last.fm's small images, so it goes first; a YouTube *video*
+            // thumbnail is only the last resort.
+            val ytUrl = safeFetch("YouTube Music", qName, qArtist) { fetchYouTubeMusic(qName, qArtist) }
+            if (!ytUrl.isNullOrBlank() && ArtworkNormalizer.isYtMusicThumbnail(ytUrl)) {
+                return@withContext "youtube_music" to ytUrl
+            }
+
+            // Priority 6: Last.fm at 770px instead of its default 300px.
+            val lastFmUrl = safeFetch("Last.fm", qName, qArtist) { lastFm.fetchArtworkUrl(qName, qArtist) }
+            if (!lastFmUrl.isNullOrBlank()) {
+                return@withContext "lastfm" to ArtworkNormalizer.upgradeLastFm(lastFmUrl)
+            }
+
+            // Priority 7: YouTube video thumbnail.
+            if (!ytUrl.isNullOrBlank()) {
+                return@withContext "youtube" to ytUrl
+            }
+
+            null
+        }
+    }
+
+    private val spotifyTrackRegex = Regex("""(?:spotify:track:|open\.spotify\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?track/)([a-zA-Z0-9]+)""")
+
+    private suspend fun fetchSpotify(name: String, artist: String): String? = withContext(Dispatchers.IO) {
+        val id = spotifyTrackRegex.find(name)?.groupValues?.getOrNull(1)
+            ?: spotifyTrackRegex.find(artist)?.groupValues?.getOrNull(1)
+        if (!id.isNullOrBlank()) {
+            return@withContext fetchSpotifyOEmbed("https://open.spotify.com/track/$id")
+        }
+        null
+    }
+
+    private suspend fun fetchSpotifyOEmbed(url: String): String? {
+        return try {
+            val oembedUrl = "https://open.spotify.com/oembed?url=${java.net.URLEncoder.encode(url, "UTF-8")}"
+            val req = okhttp3.Request.Builder().url(oembedUrl).build()
+            val body = http.newCall(req).awaitSuccessfulBodyOrNull()
+            if (body == null) {
+                null
+            } else {
+                val root = json.parseToJsonElement(body) as? kotlinx.serialization.json.JsonObject
+                val thumb = (root?.get("thumbnail_url") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                if (!thumb.isNullOrBlank()) {
+                    // Upscale Spotify thumbnail from 300x300 (ab67616d00001e02) to 640x640 (ab67616d0000b273)
+                    thumb.replace("ab67616d00001e02", "ab67616d0000b273")
+                } else {
+                    null
+                }
+            }
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun fetchTidal(name: String, artist: String): String? = withContext(Dispatchers.IO) {
+        val direct = queryTidal(name, artist)
+        if (!direct.isNullOrBlank()) return@withContext direct
+        val cleanedTitle = ArtworkNormalizer.cleanTitle(name)
+        val cleanedArtist = ArtworkNormalizer.cleanArtist(artist)
+        if (cleanedTitle != name || cleanedArtist != artist) {
+            queryTidal(cleanedTitle, cleanedArtist)
+        } else null
+    }
+
+    private suspend fun queryTidal(name: String, artist: String): String? {
+        val query = if (artist.isNotBlank()) "$name $artist" else name
+        val countryCode = java.util.Locale.getDefault().country.takeIf { it.length == 2 }?.uppercase(java.util.Locale.ROOT) ?: "US"
+        val url = "https://api.tidal.com/v1/search?query=${java.net.URLEncoder.encode(query, "UTF-8")}&limit=5&types=TRACKS&countryCode=$countryCode"
+        return try {
+            val req = okhttp3.Request.Builder()
+                .url(url)
+                .header("X-Tidal-Token", "vNVdglQOjFJJGG2U")
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+                .build()
+            val body = http.newCall(req).awaitSuccessfulBodyOrNull()
+            if (body == null) {
+                null
+            } else {
+                val root = json.parseToJsonElement(body) as? kotlinx.serialization.json.JsonObject
+                val tracks = root?.get("tracks") as? kotlinx.serialization.json.JsonObject
+                val items = (tracks?.get("items") as? kotlinx.serialization.json.JsonArray)
+                    ?.mapNotNull { it as? kotlinx.serialization.json.JsonObject }.orEmpty()
+
+                var foundUrl: String? = null
+                for (item in items) {
+                    val candTitle = (item["title"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull ?: continue
+                    val candVersion = (item["version"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                    val effectiveCandTitle = if (!candVersion.isNullOrBlank()) "$candTitle ($candVersion)" else candTitle
+
+                    if (!lyricsTitleOk(effectiveCandTitle, name)) continue
+
+                    if (artist.isNotBlank()) {
+                        val artistsArray = (item["artists"] as? kotlinx.serialization.json.JsonArray)
+                            ?.mapNotNull { ((it as? kotlinx.serialization.json.JsonObject)?.get("name") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull }
+                            .orEmpty()
+                        val artistMatches = artistsArray.any { lyricsArtistOk(it, artist) } ||
+                            lyricsArtistOk(artistsArray.joinToString(", "), artist)
+                        if (!artistMatches) continue
+                    }
+
+                    val album = item["album"] as? kotlinx.serialization.json.JsonObject
+                    val coverUuid = (album?.get("cover") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                    if (!coverUuid.isNullOrBlank()) {
+                        val parts = coverUuid.split("-")
+                        if (parts.size == 5) {
+                            foundUrl = "https://resources.tidal.com/images/${parts.joinToString("/")}/1280x1280.jpg"
+                            break
+                        }
+                    }
+                }
+                foundUrl
+            }
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private suspend fun fetchDeezer(name: String, artist: String): String? = withContext(Dispatchers.IO) {
-        // limit=1 blindly trusted Deezer's top hit (wrong cover for homonym
-        // titles — also visible on Home). Verify title+artist over a small set.
+        val direct = queryDeezer(name, artist)
+        if (!direct.isNullOrBlank()) return@withContext direct
+        val cleanedTitle = ArtworkNormalizer.cleanTitle(name)
+        val cleanedArtist = ArtworkNormalizer.cleanArtist(artist)
+        if (cleanedTitle != name || cleanedArtist != artist) {
+            queryDeezer(cleanedTitle, cleanedArtist)
+        } else null
+    }
+
+    private suspend fun queryDeezer(name: String, artist: String): String? {
         val query = if (artist.isNotBlank()) "$name $artist" else name
         val url = "https://api.deezer.com/search?q=${java.net.URLEncoder.encode(query, "UTF-8")}&limit=5"
-        try {
-            val req = okhttp3.Request.Builder().url(url).build()
-            val body = http.newCall(req).awaitSuccessfulBodyOrNull() ?: return@withContext null
-            val jsonEl = json.parseToJsonElement(body) as? kotlinx.serialization.json.JsonObject
-            val data = jsonEl?.get("data") as? kotlinx.serialization.json.JsonArray
-            val items = data?.mapNotNull { it as? kotlinx.serialization.json.JsonObject }.orEmpty()
-            val best = items.maxByOrNull { deezerScore(it, name, artist) }
-                ?.takeIf { deezerVerified(it, name, artist) } ?: return@withContext null
-            val album = best.get("album") as? kotlinx.serialization.json.JsonObject
-            (album?.get("cover_big") as? kotlinx.serialization.json.JsonPrimitive)?.content
-                ?: (album?.get("cover_xl") as? kotlinx.serialization.json.JsonPrimitive)?.content
-                ?: ((best.get("artist") as? kotlinx.serialization.json.JsonObject)?.get("picture_xl") as? kotlinx.serialization.json.JsonPrimitive)?.content
+        return try {
+            val req = okhttp3.Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+                .build()
+            val body = http.newCall(req).awaitSuccessfulBodyOrNull()
+            if (body == null) {
+                null
+            } else {
+                val jsonEl = json.parseToJsonElement(body) as? kotlinx.serialization.json.JsonObject
+                val data = jsonEl?.get("data") as? kotlinx.serialization.json.JsonArray
+                val items = data?.mapNotNull { it as? kotlinx.serialization.json.JsonObject }.orEmpty()
+                val best = items.maxByOrNull { deezerScore(it, name, artist) }
+                    ?.takeIf { deezerVerified(it, name, artist) }
+                if (best == null) {
+                    null
+                } else {
+                    val album = best.get("album") as? kotlinx.serialization.json.JsonObject
+                    (album?.get("cover_xl") as? kotlinx.serialization.json.JsonPrimitive)?.content
+                        ?: (album?.get("cover_big") as? kotlinx.serialization.json.JsonPrimitive)?.content
+                        ?: ((best.get("artist") as? kotlinx.serialization.json.JsonObject)?.get("picture_xl") as? kotlinx.serialization.json.JsonPrimitive)?.content
+                }
+            }
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (_: Exception) {
@@ -215,6 +382,7 @@ class ArtworkRepository @Inject constructor(
     private fun lyricsTitleOk(songTitle: String, title: String): Boolean {
         if (songTitle.isBlank() || title.isBlank()) return false
         if (songTitle.equals(title, ignoreCase = true)) return true
+        if (!com.bhavya.music.data.lyrics.LrclibLyricsApi.sameVersion(title, songTitle)) return false
         return com.bhavya.music.data.lyrics.LrclibLyricsApi.titlesMatch(
             com.bhavya.music.data.lyrics.LrclibLyricsApi.cleanTrackTitle(songTitle),
             com.bhavya.music.data.lyrics.LrclibLyricsApi.cleanTrackTitle(title),
@@ -230,23 +398,34 @@ class ArtworkRepository @Inject constructor(
     }
 
     private suspend fun fetchYouTubeMusic(name: String, artist: String): String? = withContext(Dispatchers.IO) {
-        // The old code published searchSongs()[0] artwork with zero title /
-        // artist verification — covers/remixes/homonyms won the race and the
-        // wrong cover landed on Home + player. Score candidates strictly.
         try {
-            val query = if (artist.isNotBlank()) "$name $artist" else name
-            val results = innerTube.searchSongs(query, limit = 5, prefetchStreams = false)
-            if (results.isEmpty()) return@withContext null
-            results
-                .filter { !it.artworkUrl.isNullOrBlank() }
-                .maxByOrNull { com.bhavya.music.data.music.TextMatch.matchScore(it, name, artist) }
-                ?.takeIf { ytVerified(it.title, it.artist, name, artist) }
-                ?.artworkUrl
+            val direct = queryYouTubeMusic(name, artist)
+            if (!direct.isNullOrBlank()) return@withContext direct
+            val cleanedTitle = ArtworkNormalizer.cleanTitle(name)
+            val cleanedArtist = ArtworkNormalizer.cleanArtist(artist)
+            if (cleanedTitle != name || cleanedArtist != artist) {
+                queryYouTubeMusic(cleanedTitle, cleanedArtist)
+            } else null
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (_: Exception) {
             null
         }
+    }
+
+    private suspend fun queryYouTubeMusic(name: String, artist: String): String? {
+        val query = if (artist.isNotBlank()) "$name $artist" else name
+        val results = innerTube.searchSongs(query, limit = 5, prefetchStreams = false)
+        if (results.isEmpty()) return null
+        val verified = results
+            .filter { !it.artworkUrl.isNullOrBlank() }
+            .filter { ytVerified(it.title, it.artist, name, artist) }
+        // Strongly prefer official YouTube Music thumbnails (googleusercontent/ggpht) over YouTube video thumbnails (ytimg)
+        val best = verified.filter { ArtworkNormalizer.isYtMusicThumbnail(it.artworkUrl) }
+            .maxByOrNull { com.bhavya.music.data.music.TextMatch.matchScore(it, name, artist) }
+            ?: verified.maxByOrNull { com.bhavya.music.data.music.TextMatch.matchScore(it, name, artist) }
+        val raw = best?.artworkUrl ?: return null
+        return ArtworkNormalizer.upscaleYoutubeArtwork(raw)
     }
 
     /** Title must closely agree AND artist must agree (when known). */
@@ -313,19 +492,13 @@ class ArtworkRepository @Inject constructor(
         if (!allowed) return
 
         try {
-            val fromLastFm = safeFetch("Last.fm track.getInfo (force)", name, artist) { lastFm.fetchArtworkUrl(name, artist) }
-            val resolved = if (!fromLastFm.isNullOrBlank()) {
-                save(key, "lastfm", fromLastFm)
-                fromLastFm
+            val winner = networkRaceSemaphore.withPermit { fetchBestArtwork(name, artist) }
+            val resolved = if (winner != null) {
+                save(key, winner.first, winner.second)
+                winner.second
             } else {
-                val fromItunes = safeFetch("iTunes (force)", name, artist) { itunes.fetchArtworkUrl(name, artist) }
-                if (!fromItunes.isNullOrBlank()) {
-                    save(key, "itunes", fromItunes)
-                    fromItunes
-                } else {
-                    save(key, "none", "")
-                    ""
-                }
+                save(key, "none", "")
+                ""
             }
             Log.d(TAG, "Force-refreshed artwork | Track: $name | Artist: $artist | Result: $resolved")
         } catch (t: Throwable) {

@@ -36,6 +36,8 @@ import com.bhavya.music.ui.shell.MainShell
 import com.bhavya.music.ui.common.PredictiveBackScreen
 import com.bhavya.music.ui.common.ExpressiveLoadingIndicator
 import com.bhavya.music.ui.common.ExpressiveMotion
+import com.bhavya.music.ui.common.ScreenTransitions
+import com.bhavya.music.ui.common.trackTapOrigin
 import com.bhavya.music.ui.genres.GenreExplorer
 import com.bhavya.music.ui.settings.ExternalPlaylistImportViewModel
 import androidx.lifecycle.ViewModel
@@ -180,10 +182,11 @@ fun BhavyaNavHost(
     NavHost(
         navController = navController,
         startDestination = Screen.Splash.route,
-        enterTransition = { ExpressiveMotion.forwardEnter() },
-        exitTransition = { ExpressiveMotion.forwardExit() },
-        popEnterTransition = { ExpressiveMotion.backEnter() },
-        popExitTransition = { ExpressiveMotion.backExit() },
+        modifier = Modifier.trackTapOrigin(),
+        enterTransition = { ScreenTransitions.enter(this) },
+        exitTransition = { ScreenTransitions.exit(this) },
+        popEnterTransition = { ScreenTransitions.popEnter(this) },
+        popExitTransition = { ScreenTransitions.popExit(this) },
     ) {
 
         // Resolves the persisted session BEFORE showing any interactive UI.

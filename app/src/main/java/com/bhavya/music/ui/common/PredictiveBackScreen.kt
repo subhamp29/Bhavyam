@@ -5,12 +5,14 @@ import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -25,8 +27,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
+import com.bhavya.music.data.local.ScreenTransitionStyle
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -92,6 +96,7 @@ fun PredictiveBackScreen(
     PredictiveBackHandler(enabled = enabled) { backEvents ->
         resetJob?.cancelAndJoin()
         resetJob = null
+        var committed = false
         try {
             backEvents.collect { event ->
                 edge = event.swipeEdge
@@ -99,19 +104,70 @@ fun PredictiveBackScreen(
                 progress.snapTo(event.progress)
             }
             // Gesture committed (or a legacy button press, whose flow simply
-            // completes with no per-frame events) — reset the visuals, then
-            // pop exactly once.
-            progress.snapTo(0f)
-            onBack()
+            // completes with no per-frame events) — pop exactly once.
+            committed = true
+            if (ScreenTransitions.style == ScreenTransitionStyle.SPRING) {
+                // Spring: reset the visuals first, the pop transition is gentle.
+                progress.snapTo(0f)
+                onBack()
+            } else {
+                // Zoom / Cards / Metro: the pop transition is a big move (shrink
+                // into the tap point, slide off, turnstile). Leave the dragged
+                // pose in place so that move continues from where the finger
+                // left the screen instead of snapping back to full size first.
+                onBack()
+                // Safety net: if nothing was actually popped, un-shrink later.
+                resetJob = gestureScope.launch {
+                    delay(1_200)
+                    progress.snapTo(0f)
+                }
+            }
         } finally {
             // Gesture cancelled mid-drag: the handler coroutine is cancelled
             // here, so the spring-back runs in the screen's own scope instead
             // of suspending inside a cancelled one.
-            if (progress.value > 0f) {
+            if (!committed && progress.value > 0f) {
                 resetJob = gestureScope.launch {
                     progress.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
                 }
             }
+        }
+    }
+
+    // Entry effects for the non-Spring styles, applied to the whole page (background
+    // included) so rounded corners and the turnstile swing reveal what is behind it.
+    //  - Cards: starts with 32dp corners and a shadow that flatten as it lands.
+    //  - Metro: swings in on a left-edge hinge (direction depends on push vs back).
+    // The style is read once per screen so a settings change mid-animation can't
+    // change the curve under it. Spring and Zoom add nothing here.
+    val entryStyle = remember { ScreenTransitions.style }
+    val enteredViaBack = remember { TurnstileNavigationTracker.lastNavigationIsBack }
+    val hasEntryEffect = entryStyle == ScreenTransitionStyle.WINDOWS_PHONE ||
+        (entryStyle == ScreenTransitionStyle.CARDS && !enteredViaBack)
+    val entryProgress = remember { Animatable(if (hasEntryEffect) 0f else 1f) }
+    var entrySettled by remember { mutableStateOf(!hasEntryEffect) }
+    LaunchedEffect(Unit) {
+        if (hasEntryEffect) {
+            val isMetro = entryStyle == ScreenTransitionStyle.WINDOWS_PHONE
+            entryProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = if (isMetro) WP_ENTER_MS else ScreenTransitions.CARDS_PUSH_MS,
+                    easing = if (isMetro) MetroTurnstileEasing else ScreenTransitions.CardsEase,
+                ),
+            )
+            entrySettled = true
+        }
+    }
+    val entryModifier: Modifier = when {
+        entrySettled -> Modifier
+        entryStyle == ScreenTransitionStyle.WINDOWS_PHONE ->
+            Modifier.wpTurnstilePage(progress = { entryProgress.value }, isBack = enteredViaBack)
+        else -> Modifier.graphicsLayer {
+            val remaining = 1f - entryProgress.value
+            shape = RoundedCornerShape(32.dp * remaining)
+            clip = remaining > 0f
+            shadowElevation = 16.dp.toPx() * remaining
         }
     }
 
@@ -125,6 +181,7 @@ fun PredictiveBackScreen(
     Box(
         modifier
             .fillMaxSize()
+            .then(entryModifier)
             .then(if (backgroundColor != Color.Transparent) Modifier.background(backgroundColor) else Modifier)
             .onGloballyPositioned { coords -> containerHeightPx = coords.size.height.toFloat() },
     ) {

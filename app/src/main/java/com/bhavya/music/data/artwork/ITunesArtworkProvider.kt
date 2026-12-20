@@ -29,8 +29,8 @@ private data class ITunesSearchResponse(val results: List<ITunesResult> = emptyL
 
 /**
  * Faithful port of _itunesFetchArtwork(name, artist, 'track') — the only
- * iTunes call type Home actually uses. Same term format, same 600x600
- * upscale regex, same 6s timeout.
+ * iTunes call type Home actually uses. Same term format, same upscale
+ * regex (now 1200x1200), same 6s timeout.
  */
 @Singleton
 class ITunesArtworkProvider @Inject constructor(
@@ -111,6 +111,6 @@ class ITunesArtworkProvider @Inject constructor(
         )
     }
 
-    /** …/100x100bb.jpg -> …/600x600bb.jpg */
-    private fun upscale(rawUrl: String): String = upscalePattern.replace(rawUrl, "/600x600bb.jpg")
+    /** …/100x100bb.jpg -> …/1200x1200bb.jpg master artwork (600px looked soft on the full player) */
+    private fun upscale(rawUrl: String): String = upscalePattern.replace(rawUrl, "/1200x1200bb.jpg")
 }

@@ -9,6 +9,7 @@ import com.bhavya.music.data.artwork.ArtworkNormalizer
 import com.bhavya.music.data.artwork.ArtworkRepository
 import com.bhavya.music.data.local.AccentMode
 import com.bhavya.music.data.local.MiscSettings
+import com.bhavya.music.data.local.ScreenTransitionStyle
 import com.bhavya.music.data.local.SettingsPreferences
 import com.bhavya.music.data.local.ThemePreferences
 import com.bhavya.music.data.local.ThemePrefs
@@ -49,6 +50,8 @@ data class ThemeUiState(
      *  true, container roles in [colorScheme] are semi-translucent and the
      *  chrome surfaces get specular glass dressing. */
     val liquidGlass: Boolean = false,
+    /** Screen transition style (Settings -> Appearance). Read by the NavHost. */
+    val transitionStyle: ScreenTransitionStyle = ScreenTransitionStyle.SPRING,
     /** True when the "Dynamic Now Playing" artwork override is currently
      *  driving the schemes. BhavyaTheme uses this so S+ system dynamic
      *  (wallpaper) only takes over when no now-playing color is active:
@@ -232,6 +235,7 @@ class ThemeRepository @Inject constructor(
             accentColorHex = prefs.accentColor,
             useCustomFont = misc.useCustomFont,
             liquidGlass = isGlass,
+            transitionStyle = prefs.transitionStyle,
             isNowPlayingThemed = nowPlayingActive,
         )
     }.stateIn(
@@ -269,6 +273,8 @@ class ThemeRepository @Inject constructor(
     suspend fun setAmoled(enabled: Boolean) = themePreferences.setAmoled(enabled)
 
     suspend fun setLiquidGlass(enabled: Boolean) = themePreferences.setLiquidGlass(enabled)
+
+    suspend fun setTransitionStyle(style: ScreenTransitionStyle) = themePreferences.setTransitionStyle(style)
 
     /** Turning this on used to just flip the DataStore flag and wait for
      *  Home's own poll loop to eventually call updateNowPlayingArtwork() —

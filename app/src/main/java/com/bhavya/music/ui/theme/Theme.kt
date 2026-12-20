@@ -36,6 +36,9 @@ fun BhavyaTheme(
     themeState: ThemeUiState,
     content: @Composable () -> Unit,
 ) {
+    // NavHost transition lambdas are not composable, so publish the chosen style
+    // to the object they read.
+    SideEffect { com.bhavya.music.ui.common.ScreenTransitions.style = themeState.transitionStyle }
     val isSystemDark = isSystemInDarkTheme()
     val isDark = when (themeState.themeMode) {
         ThemeMode.SYSTEM -> isSystemDark

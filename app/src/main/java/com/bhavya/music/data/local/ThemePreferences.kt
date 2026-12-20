@@ -32,6 +32,19 @@ enum class ThemeMode(val storageValue: String) {
     }
 }
 
+/** How screens animate when navigating. SPRING is the original look. */
+enum class ScreenTransitionStyle(val storageValue: String) {
+    SPRING("spring"),
+    ZOOM("zoom"),
+    CARDS("cards"),
+    WINDOWS_PHONE("windows_phone");
+
+    companion object {
+        fun fromStorage(value: String?): ScreenTransitionStyle =
+            entries.firstOrNull { it.storageValue == value } ?: SPRING
+    }
+}
+
 data class ThemePrefs(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val accentColor: String = "#E03030",
@@ -41,6 +54,7 @@ data class ThemePrefs(
     /** Experimental iOS-style liquid-glass materials. Off by default — the
      *  classic opaque look stays untouched until the user opts in. */
     val liquidGlass: Boolean = false,
+    val transitionStyle: ScreenTransitionStyle = ScreenTransitionStyle.SPRING,
 )
 
 @Singleton
@@ -54,6 +68,7 @@ class ThemePreferences @Inject constructor(
         val ACCENT_MODE = stringPreferencesKey("lw_accentMode")
         val AMOLED = booleanPreferencesKey("lw_amoled")
         val LIQUID_GLASS = booleanPreferencesKey("lw_liquidGlass")
+        val TRANSITION_STYLE = stringPreferencesKey("lw_transitionStyle")
     }
 
     val prefs: Flow<ThemePrefs> = dataStore.data
@@ -66,6 +81,7 @@ class ThemePreferences @Inject constructor(
                 accentMode = AccentMode.fromStorage(p.readSafely(Keys.ACCENT_MODE)),
                 amoled = p.readSafely(Keys.AMOLED) ?: false,
                 liquidGlass = p.readSafely(Keys.LIQUID_GLASS) ?: false,
+                transitionStyle = ScreenTransitionStyle.fromStorage(p.readSafely(Keys.TRANSITION_STYLE)),
             )
         }
 
@@ -87,6 +103,10 @@ class ThemePreferences @Inject constructor(
 
     suspend fun setAmoled(enabled: Boolean) {
         dataStore.edit { it[Keys.AMOLED] = enabled }
+    }
+
+    suspend fun setTransitionStyle(style: ScreenTransitionStyle) {
+        dataStore.edit { it[Keys.TRANSITION_STYLE] = style.storageValue }
     }
 
     suspend fun setLiquidGlass(enabled: Boolean) {
